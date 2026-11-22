@@ -229,6 +229,9 @@ async function ingestNow(result, item, { baseline = false } = {}) {
     const syncId = Number(st.sync.run(xa, ik, at, baseline ? 'import' : result.source || null, n.total, n.added, n.updated, n.removed, n.unchanged, note).lastInsertRowid);
     if (!baseline && !firstTime) for (const [k, kind] of changes) st.change.run(syncId, xa, ik, k, kind, at);
   });
+  // Có dữ liệu mới: bỏ số liệu Tổng quan đã tính sẵn của xã này và của toàn bộ (lần xem kế tiếp tính lại, < 1 giây).
+  cache.delete(`ov|${xa}`);
+  cache.delete('ov|*');
   return { ...n, note };
 }
 

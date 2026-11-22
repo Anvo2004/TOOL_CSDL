@@ -60,6 +60,9 @@ function init(root) {
       kind TEXT NOT NULL CHECK (kind IN ('new', 'update', 'remove')), at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS changes_xa ON record_changes (xa_id, item_key, at);
+    CREATE INDEX IF NOT EXISTS changes_at ON record_changes (at, kind, xa_id);
+    CREATE INDEX IF NOT EXISTS records_docs ON records (item_key, removed_at, rec_date, xa_id);
+    CREATE INDEX IF NOT EXISTS syncs_at ON syncs (at, xa_id, source);
   `);
   st.existing = db.prepare('SELECT rec_key, hash, removed_at FROM records WHERE xa_id = ? AND item_key = ?');
   st.insert = db.prepare(`INSERT INTO records (xa_id, item_key, rec_key, sector, title, rec_date, search, data, hash, first_seen, last_seen, updated_at)
@@ -343,9 +346,18 @@ function overview(xaIds = null) {
   if (!db) return null;
   const w = inList('xa_id', xaIds);
   const args = xaIds || [];
-  return cached(`ov|${xaIds || '*'}`, 60000, () => ({
-    bySectorXa: db.prepare(`SELECT xa_id, sector, COUNT(*) AS n FROM records WHERE removed_at IS NULL${w} GROUP BY xa_id, sector`).all(...args),
-    byItem: summary(xaIds),
+  return cached(`ov|${xaIds || '*'}`, 60000, () => {
+    // Bản ghi theo xã × ngành tính từ bảng tổng hợp theo mục (dùng chỉ mục phủ), không quét bảng chính.
+    const byItem = summary(xaIds);
+    const bs = new Map();
+    for (const r of byItem) {
+      if (!r.active) continue;
+      const k = `${r.xa_id}|${r.sector}`;
+      bs.set(k, { xa_id: r.xa_id, sector: r.sector, n: ((bs.get(k) || {}).n || 0) + r.active });
+    }
+    return {
+    bySectorXa: [...bs.values()],
+    byItem,
     docsMonthly: db.prepare(`SELECT xa_id, item_key, substr(rec_date, 1, 7) AS m, COUNT(*) AS n FROM records
       WHERE item_key IN ('qlvbdh.vbden', 'qlvbdh.vbdi') AND removed_at IS NULL AND rec_date >= ?${w} GROUP BY xa_id, item_key, m ORDER BY m`)
       .all(daysAgo(365).slice(0, 7) + '-01', ...args),
@@ -353,7 +365,16 @@ function overview(xaIds = null) {
       .all(daysAgo(30), ...args),
     syncsDaily: db.prepare(`SELECT substr(at, 1, 10) AS d, COUNT(*) AS n, SUM(added) AS added, SUM(updated) AS updated, SUM(removed) AS removed
       FROM syncs WHERE source <> 'import' AND at >= ?${w} GROUP BY d ORDER BY d`).all(daysAgo(30), ...args),
-  }));
+    };
+  });
+}
+
+// Tính sẵn số liệu dashboard (gọi ngầm sau khi khởi động và định kỳ) để người dùng không phải chờ.
+function warm(scopes) {
+  if (!db) return;
+  for (const ids of scopes) {
+    try { overview(ids); } catch (e) { console.error('Tính sẵn dashboard lỗi:', e.message); }
+  }
 }
 
 // Phân bố theo các trường phân loại (giới tính, thôn tổ, trạng thái...) của một mục — tự nhận ra trường phù hợp.
@@ -456,5 +477,5 @@ function stats() {
 
 module.exports = {
   available, ready, init, close, ingest, importLegacy, pruneChanges, summary, recentSyncs, backupTo, stats,
-  getMeta, setMeta, normDate, fold, normalize, overview, breakdown, sectorDash, search, maskRow, lastSyncs, itemCounts,
+  getMeta, setMeta, normDate, fold, normalize, overview, warm, breakdown, sectorDash, search, maskRow, lastSyncs, itemCounts,
 };

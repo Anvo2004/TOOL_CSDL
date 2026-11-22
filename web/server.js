@@ -437,6 +437,15 @@ store.init().then(async () => {
   } else {
     console.warn('Kho dữ liệu SQLite tắt:', db.stats().reason);
   }
+  // Tính sẵn số liệu Tổng quan (toàn bộ và từng xã) ngay sau khi khởi động, rồi làm mới mỗi 50 giây.
+  if (db.ready()) {
+    const warmAll = async () => {
+      const cfg = await store.loadConfig();
+      db.warm([null, ...cfg.xa.map((x) => [x.id])]);
+    };
+    setTimeout(() => warmAll().catch(() => {}), 3000).unref();
+    setInterval(() => warmAll().catch(() => {}), 50000).unref();
+  }
   backup.setRoot(store.ROOT);
   if (process.env.BACKUP_ENABLED !== 'false') backup.start(store.ROOT);
   if (process.env.SCHEDULER_ENABLED !== 'false') await sync.startScheduler();

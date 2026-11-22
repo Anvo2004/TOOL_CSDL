@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { CATEGORIES, ITEMS, SECTORS } = require('./lib/catalog');
 const { getToken, recordCallback } = require('./lib/lgsp');
 const store = require('./lib/store');
@@ -96,10 +97,36 @@ async function handleLogin(req, res) {
 }
 
 // ---------- Tiện ích HTTP ----------
+const acceptsGzip = (res) => /\bgzip\b/.test((res.req && res.req.headers['accept-encoding']) || '');
+
 function send(res, status, data, headers = {}) {
-  const body = typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  let body = typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data);
+  const h = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers };
+  // Nén phản hồi lớn (JSON, CSV) khi trình duyệt hỗ trợ: dữ liệu bảng/biểu đồ nhỏ đi khoảng 5–10 lần.
+  if (Buffer.byteLength(body) > 2048 && acceptsGzip(res)) {
+    body = zlib.gzipSync(body, { level: 6 });
+    h['Content-Encoding'] = 'gzip';
+    h.Vary = 'Accept-Encoding';
+  }
+  res.writeHead(status, h);
   res.end(body);
+}
+
+// File giao diện: nén sẵn một lần (theo thời điểm sửa file), trả 304 nếu trình duyệt đã có đúng bản này.
+const staticCache = new Map();
+function staticEntry(file) {
+  const st = fs.statSync(file);
+  const c = staticCache.get(file);
+  if (c && c.mtime === st.mtimeMs && c.size === st.size) return c;
+  const raw = fs.readFileSync(file);
+  const compressible = /\.(html|js|css|svg|json)$/.test(file);
+  const e = {
+    mtime: st.mtimeMs, size: st.size, raw,
+    gz: compressible && raw.length > 1024 ? zlib.gzipSync(raw, { level: 9 }) : null,
+    etag: '"' + crypto.createHash('sha1').update(raw).digest('base64').slice(0, 16) + '"',
+  };
+  staticCache.set(file, e);
+  return e;
 }
 
 const readBody = (req) => new Promise((resolve, reject) => {
@@ -284,8 +311,18 @@ async function handleInfo(res, session) {
 function serveStatic(pathname, res) {
   const file = path.normalize(path.join(PUBLIC_DIR, pathname === '/' ? 'index.html' : pathname));
   if (!file.startsWith(PUBLIC_DIR) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return send(res, 404, { error: 'Not found' });
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-  fs.createReadStream(file).pipe(res);
+  const e = staticEntry(file);
+  const h = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ETag: e.etag, Vary: 'Accept-Encoding' };
+  if (res.req && res.req.headers['if-none-match'] === e.etag) {
+    res.writeHead(304, h);
+    return res.end();
+  }
+  // Thư viện cố định (vendor/) cho trình duyệt giữ lâu, không cần hỏi lại.
+  if (pathname.startsWith('/vendor/')) h['Cache-Control'] = 'public, max-age=2592000, immutable';
+  const gz = e.gz && acceptsGzip(res);
+  if (gz) h['Content-Encoding'] = 'gzip';
+  res.writeHead(200, h);
+  res.end(gz ? e.gz : e.raw);
 }
 
 const server = http.createServer(async (req, res) => {

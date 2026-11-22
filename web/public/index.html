@@ -8,7 +8,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
-  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
   <script src="vendor/chart.umd.js" defer></script>
   <script src="app.js" defer></script>
   <script src="dash.js" defer></script>
@@ -60,12 +59,12 @@
     <div class="kpis" id="d-kpis"></div>
     <div class="grid g-3">
       <section class="card span-2">
-        <div class="card-title"><span class="ic-chip c-blue"><svg class="i"><use href="icons.svg#i-chart-column"/></svg></span><h3>Bản ghi theo xã &amp; ngành</h3></div>
-        <div class="chart-box"><canvas id="c-xa"></canvas></div>
+        <div class="card-title"><span class="ic-chip c-orange"><svg class="i"><use href="icons.svg#i-activity"/></svg></span><h3>Lượt gọi API 30 ngày</h3><span class="hint">ngày tính 7h → 7h hôm sau</span></div>
+        <div class="chart-box ratio-2-1"><canvas id="c-calls"></canvas></div>
       </section>
       <section class="card">
-        <div class="card-title"><span class="ic-chip c-violet"><svg class="i"><use href="icons.svg#i-chart-pie"/></svg></span><h3>Cơ cấu theo ngành</h3></div>
-        <div class="chart-box"><canvas id="c-sector"></canvas></div>
+        <div class="card-title"><span class="ic-chip c-rose"><svg class="i"><use href="icons.svg#i-trending-up"/></svg></span><h3>Biến động dữ liệu 30 ngày</h3></div>
+        <div class="chart-box fill"><canvas id="c-changes"></canvas></div>
       </section>
       <section class="card span-2">
         <div class="card-title"><span class="ic-chip c-cyan"><svg class="i"><use href="icons.svg#i-file-text"/></svg></span><h3>Văn bản đến / đi theo tháng</h3></div>
@@ -76,12 +75,12 @@
         <div id="d-auto" class="auto-list"></div>
       </section>
       <section class="card span-2">
-        <div class="card-title"><span class="ic-chip c-orange"><svg class="i"><use href="icons.svg#i-activity"/></svg></span><h3>Lượt gọi API 30 ngày</h3><span class="hint">ngày tính 7h → 7h hôm sau</span></div>
-        <div class="chart-box ratio-2-1"><canvas id="c-calls"></canvas></div>
+        <div class="card-title"><span class="ic-chip c-blue"><svg class="i"><use href="icons.svg#i-chart-column"/></svg></span><h3>Bản ghi theo xã &amp; ngành</h3></div>
+        <div class="chart-box"><canvas id="c-xa"></canvas></div>
       </section>
       <section class="card">
-        <div class="card-title"><span class="ic-chip c-rose"><svg class="i"><use href="icons.svg#i-trending-up"/></svg></span><h3>Biến động dữ liệu 30 ngày</h3></div>
-        <div class="chart-box"><canvas id="c-changes"></canvas></div>
+        <div class="card-title"><span class="ic-chip c-violet"><svg class="i"><use href="icons.svg#i-chart-pie"/></svg></span><h3>Cơ cấu theo ngành</h3></div>
+        <div class="chart-box"><canvas id="c-sector"></canvas></div>
       </section>
     </div>
     <section class="card">

@@ -621,9 +621,27 @@ function stamp() {
   return `${isoDate(d)}_${pad(d.getHours())}${pad(d.getMinutes())}`;
 }
 
+// Thư viện Excel (~880 KB) không tải lúc mở trang: tải ngầm sau khi trang đã hiện, hoặc khi bấm nút Excel.
+const XLSX_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+let xlsxLoading = null;
+function loadXlsx() {
+  if (window.XLSX) return Promise.resolve(true);
+  if (!xlsxLoading) {
+    xlsxLoading = new Promise((resolve) => {
+      const el = document.createElement('script');
+      el.src = XLSX_URL;
+      el.onload = () => resolve(true);
+      el.onerror = () => { xlsxLoading = null; resolve(false); };
+      document.head.appendChild(el);
+    });
+  }
+  return xlsxLoading;
+}
+setTimeout(() => loadXlsx(), 5000);
 function ensureXlsx() {
   if (window.XLSX) return true;
-  toast('Chưa tải được thư viện Excel (cần Internet). Hãy dùng nút CSV.');
+  loadXlsx().then((ok) => toast(ok ? 'Đã tải xong thư viện Excel, hãy bấm lại nút Excel.' : 'Chưa tải được thư viện Excel (cần Internet). Hãy dùng nút CSV.'));
+  toast('Đang tải thư viện Excel...');
   return false;
 }
 

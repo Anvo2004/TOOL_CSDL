@@ -67,6 +67,7 @@ function init(root) {
   st.update = db.prepare(`UPDATE records SET sector = ?, title = ?, rec_date = ?, search = ?, data = ?, hash = ?, last_seen = ?, updated_at = ?, removed_at = NULL
     WHERE xa_id = ? AND item_key = ? AND rec_key = ?`);
   st.touch = db.prepare('UPDATE records SET last_seen = ? WHERE xa_id = ? AND item_key = ? AND rec_key = ?');
+  st.touchAll = db.prepare('UPDATE records SET last_seen = ? WHERE xa_id = ? AND item_key = ? AND removed_at IS NULL');
   st.remove = db.prepare('UPDATE records SET removed_at = ? WHERE xa_id = ? AND item_key = ? AND rec_key = ?');
   st.sync = db.prepare('INSERT INTO syncs (xa_id, item_key, at, source, total, added, updated, removed, unchanged, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   st.change = db.prepare('INSERT INTO record_changes (sync_id, xa_id, item_key, rec_key, kind, at) VALUES (?, ?, ?, ?, ?, ?)');
@@ -150,56 +151,82 @@ function tx(fn) {
 // Ghi kết quả một lần truy vấn thành công vào kho. Mục không lọc ngày là ảnh chụp toàn bộ danh sách nên bản ghi
 // không còn xuất hiện được đánh dấu đã mất; mục lọc theo ngày chỉ thêm/cập nhật.
 // baseline = true (lần nhập đầu từ file cũ): không ghi từng bản ghi vào lịch sử thay đổi.
-function ingest(result, item, { baseline = false } = {}) {
-  if (!db || !result || !result.ok || !item) return null;
+// Danh sách lớn (vài chục nghìn bản ghi) được xử lý từng đợt, nhường máy chủ trả lời trình duyệt giữa các đợt;
+// các lần ghi chạy lần lượt (hàng đợi) để không lồng giao dịch.
+const INGEST_CHUNK = 1000;
+let ingestQueue = Promise.resolve();
+const yieldLoop = () => new Promise((r) => setImmediate(r));
+const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex');
+
+function ingest(result, item, opts = {}) {
+  if (!db || !result || !result.ok || !item) return Promise.resolve(null);
+  const p = ingestQueue.then(() => ingestNow(result, item, opts));
+  ingestQueue = p.catch(() => {});
+  return p;
+}
+
+async function ingestNow(result, item, { baseline = false } = {}) {
   const at = result.startedAt || new Date().toISOString();
   const xa = result.xaId;
   const ik = item.key;
   const rows = (result.rows || []).filter((r) => r && typeof r === 'object' && !isEnvelope(r));
-  return tx(() => {
-    const old = new Map(st.existing.all(xa, ik).map((r) => [r.rec_key, r]));
-    const firstTime = !old.size;
-    const seen = new Set();
-    const changes = [];
-    const n = { total: 0, added: 0, updated: 0, removed: 0, unchanged: 0 };
-    for (const row of rows) {
-      const r = normalize(row);
-      if (seen.has(r.key)) continue;
-      seen.add(r.key);
-      n.total++;
-      const o = old.get(r.key);
-      if (!o) {
-        st.insert.run(xa, ik, r.key, item.sector || null, r.title, r.date, r.search, r.json, r.hash, at, at, at);
-        n.added++;
-        changes.push([r.key, 'new']);
-      } else if (o.hash !== r.hash || o.removed_at) {
-        st.update.run(item.sector || null, r.title, r.date, r.search, r.json, r.hash, at, at, xa, ik, r.key);
-        n.updated++;
-        changes.push([r.key, 'update']);
-      } else {
-        st.touch.run(at, xa, ik, r.key);
-        n.unchanged++;
-      }
-    }
-    let note = null;
-    if (!item.dated) {
-      const gone = [...old.values()].filter((o) => !o.removed_at && !seen.has(o.rec_key));
-      const active = [...old.values()].filter((o) => !o.removed_at).length;
-      // Phản hồi rỗng hoặc hụt quá nửa thường là lỗi tạm của API: không đánh dấu mất hàng loạt.
-      if (gone.length && (n.total === 0 || n.total < active / 2)) {
-        note = `Bỏ qua đánh dấu mất ${gone.length} bản ghi (phản hồi có ${n.total}/${active})`;
-      } else {
-        for (const o of gone) {
-          st.remove.run(at, xa, ik, o.rec_key);
-          changes.push([o.rec_key, 'remove']);
+  const old = new Map(st.existing.all(xa, ik).map((r) => [r.rec_key, r]));
+  const firstTime = !old.size;
+  const seen = new Set();
+  const changes = [];
+  const touched = [];
+  const n = { total: 0, added: 0, updated: 0, removed: 0, unchanged: 0 };
+  for (let start = 0; start < rows.length; start += INGEST_CHUNK) {
+    tx(() => {
+      for (const row of rows.slice(start, start + INGEST_CHUNK)) {
+        const json = JSON.stringify(row);
+        const hash = sha1(json);
+        const key = recKey(row, json);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        n.total++;
+        const o = old.get(key);
+        if (o && o.hash === hash && !o.removed_at) {
+          n.unchanged++;
+          touched.push(key);
+          continue;
         }
-        n.removed = gone.length;
+        const r = normalize(row);
+        if (!o) {
+          st.insert.run(xa, ik, key, item.sector || null, r.title, r.date, r.search, json, hash, at, at, at);
+          n.added++;
+          changes.push([key, 'new']);
+        } else {
+          st.update.run(item.sector || null, r.title, r.date, r.search, json, hash, at, at, xa, ik, key);
+          n.updated++;
+          changes.push([key, 'update']);
+        }
       }
+    });
+    if (start + INGEST_CHUNK < rows.length) await yieldLoop();
+  }
+  let note = null;
+  const gone = item.dated ? [] : [...old.values()].filter((o) => !o.removed_at && !seen.has(o.rec_key));
+  const active = [...old.values()].filter((o) => !o.removed_at).length;
+  // Phản hồi rỗng hoặc hụt quá nửa thường là lỗi tạm của API: không đánh dấu mất hàng loạt.
+  const skipRemove = gone.length && (n.total === 0 || n.total < active / 2);
+  if (skipRemove) note = `Bỏ qua đánh dấu mất ${gone.length} bản ghi (phản hồi có ${n.total}/${active})`;
+  tx(() => {
+    if (!skipRemove) {
+      for (const o of gone) {
+        st.remove.run(at, xa, ik, o.rec_key);
+        changes.push([o.rec_key, 'remove']);
+      }
+      n.removed = gone.length;
     }
+    // Bản ghi không đổi: cập nhật "lần thấy cuối" bằng một câu lệnh cho danh sách đầy đủ (sau khi đã đánh dấu mất),
+    // từng dòng cho mục theo ngày hoặc khi phản hồi bị hụt.
+    if (!item.dated && !skipRemove) st.touchAll.run(at, xa, ik);
+    else for (const k of touched) st.touch.run(at, xa, ik, k);
     const syncId = Number(st.sync.run(xa, ik, at, baseline ? 'import' : result.source || null, n.total, n.added, n.updated, n.removed, n.unchanged, note).lastInsertRowid);
     if (!baseline && !firstTime) for (const [k, kind] of changes) st.change.run(syncId, xa, ik, k, kind, at);
-    return { ...n, note };
   });
+  return { ...n, note };
 }
 
 // Lần đầu bật kho: nạp kết quả gần nhất đã lưu dạng file/MongoDB của mọi (xã, mục).
@@ -209,7 +236,7 @@ async function importLegacy(loadResult, xaIds, items) {
   for (const xaId of xaIds) {
     for (const item of items) {
       const r = await loadResult(xaId, item.key).catch(() => null);
-      if (r && r.ok && ingest(r, item, { baseline: true })) n++;
+      if (r && r.ok && (await ingest(r, item, { baseline: true }))) n++;
     }
   }
   setMeta('imported_v1', new Date().toISOString());
@@ -240,6 +267,12 @@ function lastSyncs(xaId) {
   if (!db) return new Map();
   return new Map(db.prepare("SELECT item_key, MAX(at) AS at FROM syncs WHERE xa_id = ? AND source <> 'import' GROUP BY item_key").all(xaId)
     .map((r) => [r.item_key, Date.parse(r.at)]));
+}
+
+function itemCounts(xaId) {
+  if (!db) return new Map();
+  return new Map(db.prepare('SELECT item_key, COUNT(*) AS n FROM records WHERE xa_id = ? AND removed_at IS NULL GROUP BY item_key').all(xaId)
+    .map((r) => [r.item_key, r.n]));
 }
 
 function recentSyncs(xaIds = null, limit = 100) {
@@ -289,6 +322,16 @@ const cache = new Map();
 const cached = (key, ttlMs, fn) => {
   const c = cache.get(key);
   if (c && Date.now() - c.at < ttlMs) return c.v;
+  if (c) {
+    // Hết hạn: trả ngay bản cũ, tính lại ngầm (một lần) để lần sau đã có bản mới.
+    if (!c.refreshing) {
+      c.refreshing = true;
+      setTimeout(() => {
+        try { cache.set(key, { at: Date.now(), v: fn() }); } catch (e) { c.refreshing = false; }
+      }, 50);
+    }
+    return c.v;
+  }
   const v = fn();
   cache.set(key, { at: Date.now(), v });
   if (cache.size > 200) cache.delete(cache.keys().next().value);
@@ -413,5 +456,5 @@ function stats() {
 
 module.exports = {
   available, ready, init, close, ingest, importLegacy, pruneChanges, summary, recentSyncs, backupTo, stats,
-  getMeta, setMeta, normDate, fold, normalize, overview, breakdown, sectorDash, search, maskRow, lastSyncs,
+  getMeta, setMeta, normDate, fold, normalize, overview, breakdown, sectorDash, search, maskRow, lastSyncs, itemCounts,
 };

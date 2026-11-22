@@ -228,6 +228,7 @@ window.onTabShow = (tab) => {
 // ---------- Tổng quan ----------
 async function loadDash() {
   const xa = $('#d-xa').value;
+  if (!D.overview) $('#d-kpis').innerHTML = Array.from({ length: 6 }, () => '<div class="kpi loading"></div>').join('');
   const [ov, u, auto] = await Promise.all([
     api('/api/dash/overview?' + qs({ xa })),
     api('/api/usage?days=30&runs=1'),

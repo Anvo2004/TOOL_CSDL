@@ -45,7 +45,7 @@ async function executeTask({ settings, xa, item, from, to, autoSave = false, sou
     await store.saveResult(result);
     let changes = null;
     try {
-      changes = db.ingest(result, item); // kho SQLite: thêm / cập nhật / đánh dấu mất
+      changes = await db.ingest(result, item); // kho SQLite: thêm / cập nhật / đánh dấu mất
     } catch (e) {
       console.error(`Không ghi được vào kho dữ liệu (${xa.name} · ${item.name}):`, e.message);
     }
@@ -234,7 +234,9 @@ async function runHour(s, xa, a, items, run) {
     : item.dated ? DATED_REFRESH_MS : a.refreshHours * HOUR_MS);
   const due = (item) => Date.now() - (last.get(item.key) || 0) >= every(item);
   // Chạy vòng bằng lượt dư: không gọi lại QLVBDH (tốn hạn mức ngày, dữ liệu không đổi).
-  const spare = () => pool.filter((x) => x.kind !== 'qlvbdh');
+  // Danh sách rất lớn (> 3.000 bản ghi) chỉ lấy khi đến hạn, không lấy lặp: mỗi lần xử lý tốn nhiều tài nguyên máy chủ.
+  const counts = db.itemCounts(xa.id);
+  const spare = () => pool.filter((x) => x.kind !== 'qlvbdh' && (counts.get(x.key) || 0) <= 3000);
   let i = 0;
   while (pool.length && Date.now() < stopAt && !state.cancel.has(xa.id)) {
     // Chọn việc tiếp theo.

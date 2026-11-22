@@ -36,7 +36,12 @@
 }
 
 * { box-sizing: border-box; }
-html, body { height: 100%; }
+/* Trang luôn cuộn được bằng con lăn/thanh cuộn của trình duyệt; không khóa chiều cao trang. */
+html { min-height: 100%; }
+/* Một số tiện ích Chrome (vd. Urban VPN "chống mã độc") chèn "body { overflow-y: hidden; height: 100% }" làm trang
+   không cuộn được. Ép lại: trang luôn cao theo nội dung và cuộn bằng thanh cuộn của cửa sổ. */
+html { overflow-y: auto !important; height: auto !important; }
+body { overflow: visible !important; height: auto !important; min-height: 100%; }
 body { margin: 0; font: 14px/1.5 var(--font); color: var(--body); background: var(--bg); }
 h1, h2, h3 { margin: 0; color: var(--text); }
 h2 { font-size: 15px; font-weight: 600; }
@@ -412,3 +417,13 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; 
 .bf-head { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--primary-ink); font-size: 13px; }
 .bf-row { display: grid; grid-template-columns: minmax(110px, max-content) minmax(80px, 1fr) auto; gap: 10px; align-items: center; font-size: 13px; }
 .bf-row .meter { margin-top: 0; }
+
+/* Ô số liệu khi đang tải */
+.kpi.loading { background: linear-gradient(100deg, #e9edf5 30%, #f5f7fb 50%, #e9edf5 70%); background-size: 300% 100%; animation: shimmer 1.2s linear infinite; color: transparent; box-shadow: none; }
+.kpi.loading::after { display: none; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+/* Biểu đồ đứng cạnh biểu đồ tỉ lệ 2:1 thì cao theo hàng (canvas đặt tuyệt đối để không đẩy hàng cao thêm) */
+.grid > .card:has(.chart-box.fill) { display: flex; flex-direction: column; }
+.chart-box.fill { flex: 1 1 0; height: auto; min-height: 260px; }
+.chart-box.fill > canvas { position: absolute; inset: 0; }

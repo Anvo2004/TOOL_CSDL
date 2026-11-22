@@ -237,7 +237,17 @@ async function loadResult(xaId, itemKey) {
 }
 
 // ---------- Lịch sử ----------
-const readLines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+// Đọc file JSONL (lịch sử, lượt đồng bộ); giữ bản đã đọc trong bộ nhớ đến khi file thay đổi.
+const linesCache = new Map();
+function readLines(file) {
+  if (!fs.existsSync(file)) return [];
+  const st = fs.statSync(file);
+  const c = linesCache.get(file);
+  if (c && c.mtime === st.mtimeMs && c.size === st.size) return c.rows.slice();
+  const rows = fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  linesCache.set(file, { mtime: st.mtimeMs, size: st.size, rows });
+  return rows.slice();
+}
 const xaFilter = (xaIds) => (xaIds ? { xaId: { $in: xaIds } } : {});
 
 // Ghi thêm một dòng rồi xóa các dòng cũ hơn KEEP_ROWS dòng mới nhất của cùng xã.

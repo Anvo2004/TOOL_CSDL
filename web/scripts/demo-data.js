@@ -78,6 +78,37 @@ const sizes = { 'qlvbdh.vbden': 800, 'qlvbdh.vbdi': 250, 'csdlpx.BTXH': 1500, 'c
   }
   fs.writeFileSync(path.join(ROOT, 'data/usage.json'), JSON.stringify(usage));
 
+  // Lịch sử truy vấn và các lượt đồng bộ mẫu (để trang Lịch sử, Tự động có nội dung)
+  const hist = [];
+  const runs = [];
+  const demoItems = Object.keys(sizes).map((k) => ITEMS.get(k));
+  for (let h = 8; h >= 0; h--) {
+    const slotTime = now - h * 3600000;
+    const vn = new Date(slotTime + 7 * 3600000);
+    const slot = `${vn.toISOString().slice(0, 10)} ${String(vn.getUTCHours()).padStart(2, '0')}:00`;
+    const tasks = [];
+    demoItems.forEach((it, i) => {
+      const ok = rnd() > 0.06;
+      const count = ok ? db.summary(['dienbanbac']).find((r) => r.item_key === it.key)?.active || 0 : 0;
+      const e = {
+        xaId: 'dienbanbac', xaName: 'Phường Điện Bàn Bắc', itemKey: it.key, itemName: it.name, categoryName: it.category.name,
+        from: it.dated ? new Date(slotTime - 6 * 86400000).toISOString().slice(0, 10) : null, to: it.dated ? new Date(slotTime).toISOString().slice(0, 10) : null,
+        startedAt: iso(slotTime + i * 240000), source: 'auto', ok, count, durationMs: 400 + Math.round(rnd() * 3000), warnings: [], files: [],
+        ...(ok ? {} : { error: 'Không kết nối được apiv2.danang.gov.vn: quá thời gian chờ 60s' }), calls: it.kind === 'qlvbdh' ? 2 : 1,
+      };
+      hist.push(e);
+      tasks.push({ xaId: e.xaId, xaName: e.xaName, itemKey: it.key, itemName: it.name, status: ok ? 'ok' : 'error', runs: 4, count, calls: 4 * e.calls, callsOk: ok ? 4 * e.calls : 0, callsErr: ok ? 0 : 4, durationMs: e.durationMs, error: e.error });
+    });
+    const ok = tasks.filter((t) => t.status === 'ok').length;
+    runs.push({
+      xaId: 'dienbanbac', xaName: 'Phường Điện Bàn Bắc', trigger: 'auto', slot, mode: 'hourly', startedAt: iso(slotTime), finishedAt: iso(slotTime + 3500000),
+      from: new Date(slotTime - 6 * 86400000).toISOString().slice(0, 10), to: new Date(slotTime).toISOString().slice(0, 10),
+      total: tasks.length, done: 44, runs: 44, ok, error: tasks.length - ok, skipped: 0, rows: tasks.reduce((s, t) => s + t.count, 0), calls: 48, callsOk: 46, callsErr: 2, tasks,
+    });
+  }
+  fs.writeFileSync(path.join(ROOT, 'data/history.jsonl'), hist.map((x) => JSON.stringify(x)).join('\n') + '\n');
+  fs.writeFileSync(path.join(ROOT, 'data/sync_runs.jsonl'), runs.map((x) => JSON.stringify(x)).join('\n') + '\n');
+
   const store = require('../lib/store');
   const users = require('../lib/users');
   await store.init();

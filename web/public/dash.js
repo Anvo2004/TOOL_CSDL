@@ -228,10 +228,10 @@ window.onTabShow = (tab) => {
 // ---------- Tổng quan ----------
 async function loadDash() {
   const xa = $('#d-xa').value;
-  if (!D.overview) $('#d-kpis').innerHTML = Array.from({ length: 6 }, () => '<div class="kpi loading"></div>').join('');
+  if (!D.overview) $('#d-kpis').innerHTML = Array.from({ length: 8 }, () => '<div class="kpi loading"></div>').join('');
   const [ov, u, auto] = await Promise.all([
     api('/api/dash/overview?' + qs({ xa })),
-    api('/api/usage?days=30&runs=1'),
+    api('/api/usage?' + qs({ days: 30, runs: 1, xa })),
     api('/api/auto').catch(() => null),
   ]);
   D.overview = ov;
@@ -245,6 +245,7 @@ async function loadDash() {
   const total = items.reduce((s, r) => s + r.active, 0);
   const itemsWithData = new Set(items.filter((r) => r.active).map((r) => r.item_key));
   const t = u.totals.today;
+  const m = u.totals.month || {};
   const rate = t.calls ? `${Math.round((t.ok / t.calls) * 100)}%` : '–';
   const autoRows = auto ? (auto.overview && auto.overview.length ? auto.overview : auto.selected ? [{ ...auto.selected, enabled: auto.selected.auto.enabled, mode: auto.selected.auto.mode, items: auto.selected.auto.items.length }] : []) : [];
   const autoOn = autoRows.filter((r) => r.enabled).length;
@@ -256,6 +257,8 @@ async function loadDash() {
     kpi({ label: 'Tỷ lệ gọi thành công', value: rate, sub: `${fmtNum(t.tasksOk)} truy vấn thành công`, icon: 'circle-check', grad: 'g-green' }),
     kpi({ label: 'Đồng bộ tự động', value: `${autoOn}/${autoRows.length || xaIds.length}`, sub: 'xã đang bật', icon: 'zap', grad: 'g-cyan' }),
     kpi({ label: 'Biến động 30 ngày', value: fmtNum(ch), sub: 'bản ghi mới / sửa / mất', icon: 'trending-up', grad: 'g-rose' }),
+    kpi({ label: 'Truy vấn thành công hôm nay', value: fmtNum(t.tasksOk), sub: `từ 07:00 · 30 ngày: ${fmtNum(m.tasksOk)}`, icon: 'circle-check', grad: 'g-teal' }),
+    kpi({ label: 'Truy vấn lỗi hôm nay', value: fmtNum(t.tasksErr), sub: `từ 07:00 · 30 ngày: ${fmtNum(m.tasksErr)}`, icon: 'circle-x', grad: 'g-red' }),
   ].join('');
 
   // Bản ghi theo xã & ngành (cột chồng)

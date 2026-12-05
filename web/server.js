@@ -208,15 +208,17 @@ async function handleAuto(url, res, session) {
 
 async function handleUsage(url, res, session) {
   const { cfg, xas } = await scopedXa(session);
-  const ids = scopeIds(session);
+  const xa = url.searchParams.get('xa') || '';
+  const ids = xa ? [allowXa(session, xa)] : scopeIds(session);
+  const scopedXas = xa ? xas.filter((x) => x.id === xa) : xas;
   const days = Math.min(400, Math.max(1, Number(url.searchParams.get('days')) || 30));
   send(res, 200, {
     quotaDay: usage.quotaDay(),
     resetAt: new Date(usage.nextUtcMidnight()).toISOString(),
-    today: usage.snapshot(xas),
+    today: usage.snapshot(scopedXas),
     ...(await usage.report(days, ids)),
     runs: await store.readSyncRuns(Number(url.searchParams.get('runs')) || 30, ids),
-    policy: policy.describe(cfg.settings, [...ITEMS.values()], xas),
+    policy: policy.describe(cfg.settings, [...ITEMS.values()], scopedXas),
   });
 }
 

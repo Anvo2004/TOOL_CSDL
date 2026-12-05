@@ -108,7 +108,18 @@ test('VPS deployment: authenticated API and all LGSP adapters with isolated mock
     assert.match(csv.headers.get('content-disposition'), /attachment/);
     assert.equal((await api('/api/history')).body.length, ITEMS.size);
     assert.equal((await api('/api/stats')).body.length, ITEMS.size);
-    assert.ok((await api('/api/usage')).body.totals.today.calls > 0);
+    const usageAll = (await api('/api/usage')).body;
+    assert.ok(usageAll.totals.today.calls > 0);
+    assert.equal(usageAll.totals.today.tasksOk, ITEMS.size);
+    assert.equal(usageAll.totals.today.tasksErr, 0);
+    const usageFixture = (await api('/api/usage?xa=fixture')).body;
+    assert.equal(usageFixture.totals.today.tasksOk, ITEMS.size);
+    assert.ok(usageFixture.today.every(x => x.xaId === 'fixture'));
+    assert.deepEqual(usageFixture.policy.hourly.map(x => x.xaId), ['fixture']);
+    const usageOther = (await api('/api/usage?xa=other')).body;
+    assert.equal(usageOther.totals.today.calls || 0, 0);
+    assert.equal(usageOther.totals.today.tasksOk || 0, 0);
+    assert.ok(usageOther.today.every(x => x.xaId === 'other'));
   });
   await t.test('SQLite store: normalized records, sync stats, backups', async () => {
     const d = (await api('/api/data/summary')).body;
@@ -161,6 +172,7 @@ test('VPS deployment: authenticated API and all LGSP adapters with isolated mock
     assert.equal((await api('/api/backups', 'GET', undefined, userCookie)).status, 403);
     assert.equal((await api('/api/records?xa=other', 'GET', undefined, userCookie)).status, 403);
     assert.equal((await api('/api/dash/overview?xa=other', 'GET', undefined, userCookie)).status, 403);
+    assert.equal((await api('/api/usage?xa=other', 'GET', undefined, userCookie)).status, 403);
     const mine = (await api('/api/records', 'GET', undefined, userCookie)).body;
     assert.ok(mine.total > 0 && mine.rows.every(x => x.xa_id === 'fixture'));
     const own = (await api('/api/data/summary', 'GET', undefined, userCookie)).body;

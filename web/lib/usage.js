@@ -93,7 +93,10 @@ function after(settings, xa, sys, r) {
   const c = bump(xa.id, sys, { calls: 1, ok: ok ? 1 : 0, err: ok ? 0 : 1, throttled: r && r.status === 429 ? 1 : 0, auto: m && m.auto ? 1 : 0 });
   if (m) { m.calls++; ok ? m.ok++ : m.err++; }
   if (!r) return;
-  if (r.status === 429) onThrottled(xa, sys, r, c);
+  if (r.status === 429) {
+    onThrottled(xa, sys, r, c);
+    if (sys !== 'qlvbdh') policy.onLgspThrottle(xa.id, `${sys}: ${JSON.stringify(r.json || '').slice(0, 150)}`).catch((e) => console.error('Không hạ được hạn mức:', e.message));
+  }
   else if (r.headers) readLimitHeader(xa, sys, r.headers);
 }
 

@@ -70,7 +70,22 @@ async function init() {
   for (const r of await store.loadRates()) recent.set(r._id, (r.ts || []).filter((x) => x > Date.now() - HOUR_MS));
 }
 
-const limitOf = (settings) => Math.min(store.MAX_HOURLY, Math.max(1, Number(settings.policy_hourly_limit) || DEFAULT_HOURLY_LIMIT));
+// Giới hạn lượt/giờ của một xã: mức riêng (settings.policy_xa_limits[xaId], chỉ quản trị đặt) hoặc mức chung.
+const xaOverride = (settings, xaId) => Number(((settings && settings.policy_xa_limits) || {})[xaId]) || 0;
+const limitOf = (settings, xaId) => Math.min(store.MAX_HOURLY, Math.max(1, xaOverride(settings, xaId) || Number(settings.policy_hourly_limit) || DEFAULT_HOURLY_LIMIT));
+
+// LGSP trả 429 (vượt hạn mức) khi xã đang chạy mức riêng cao hơn 50: tự hạ xã đó về mức chung và ghi lại.
+async function onLgspThrottle(xaId, detail = '') {
+  const cfg = await store.loadConfig();
+  const cur = xaOverride(cfg.settings, xaId);
+  if (!(cur > DEFAULT_HOURLY_LIMIT)) return false;
+  const limits = { ...(cfg.settings.policy_xa_limits || {}) };
+  delete limits[xaId];
+  const log = [...(cfg.settings.policy_xa_limit_log || []), { xaId, from: cur, at: new Date().toISOString(), detail: String(detail).slice(0, 200) }].slice(-20);
+  await store.patchSettings({ policy_xa_limits: limits, policy_xa_limit_log: log });
+  console.warn(`[Hạn mức] LGSP báo vượt hạn mức với ${xaId} khi chạy ${cur} lượt/giờ: đã tự hạ về mức chung`);
+  return true;
+}
 
 function prune(xaId, t) {
   const a = (recent.get(xaId) || []).filter((x) => x > t - HOUR_MS);
@@ -81,7 +96,7 @@ function prune(xaId, t) {
 // Lúc còn đủ `need` lượt trống (Infinity nếu need lớn hơn cả giới hạn).
 function freeAt(settings, xaId, need = 1, t = Date.now()) {
   const a = prune(xaId, t);
-  const limit = limitOf(settings);
+  const limit = limitOf(settings, xaId);
   if (need > limit) return Infinity;
   const expire = a.length - (limit - need); // số lượt cũ nhất phải hết hạn
   return expire <= 0 ? t : a[expire - 1] + HOUR_MS;
@@ -89,7 +104,7 @@ function freeAt(settings, xaId, need = 1, t = Date.now()) {
 
 function hourly(settings, xaId, t = Date.now()) {
   const used = prune(xaId, t).length;
-  const limit = limitOf(settings);
+  const limit = limitOf(settings, xaId);
   return { used, limit, left: Math.max(0, limit - used), freeAt: used >= limit ? freeAt(settings, xaId, 1, t) : null };
 }
 
@@ -129,5 +144,5 @@ function describe(settings, items, xaList) {
 
 module.exports = {
   DOC, WINDOWS, DEFAULT_HOURLY_LIMIT, init, windowOf, inWindow, allowedAt, windowReason, windowEnd,
-  hourly, freeAt, reserve, describe,
+  hourly, freeAt, reserve, describe, onLgspThrottle,
 };

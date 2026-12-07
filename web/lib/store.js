@@ -157,6 +157,9 @@ async function updateConfig(incoming) {
   settings.qlvbdh_job_reuse_min = Math.max(0, Math.round(Number(settings.qlvbdh_job_reuse_min) || 0));
   settings.policy_hourly_limit = Math.min(MAX_HOURLY, Math.max(1, Math.round(Number(settings.policy_hourly_limit) || DEFAULT_SETTINGS.policy_hourly_limit)));
   settings.policy_windows = Object.fromEntries(Object.entries(settings.policy_windows || {}).filter(([, v]) => WINDOW_VALUES.includes(v)));
+  // Giới hạn riêng từng xã (để trống = theo mức chung); không vượt mức trần POLICY_MAX_HOURLY của máy chủ.
+  settings.policy_xa_limits = Object.fromEntries(Object.entries(settings.policy_xa_limits || {})
+    .map(([k, v]) => [k, Math.min(MAX_HOURLY, Math.round(Number(v) || 0))]).filter(([k, v]) => v > 0 && xa.some((x) => x.id === k)));
   await saveConfig({ settings, xa });
 }
 

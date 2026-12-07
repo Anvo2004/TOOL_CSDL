@@ -47,7 +47,7 @@ test('VPS deployment: authenticated API and all LGSP adapters with isolated mock
     settings: { token_url: `${upstream}/token`, ...Object.fromEntries(['qlvbdh','gopy','vpub','ttdh','csdlpx'].map(k => [`base_${k}`, `${upstream}/${k}`])), policy_windows: Object.fromEntries([...ITEMS.keys()].map(k => [k, 'any'])), job_timeout_sec: 10 },
     xa: ['fixture', 'other'].map(id => ({ id, name: id, key: id, secret: 'fixture-secret', organId: 'fixture', organKey: 'fixture-organ', gopy_user: 'fixture', gopy_pass: 'fixture-pass', vpub_IDDonVi: '1', csdlpx_username: 'fixture', csdlpx_password: 'fixture-pass' })),
   }));
-  app = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, MONGODB_URI: '', NODE_ENV: 'production', DATA_ROOT: root, PORT: String(port), HOST: '127.0.0.1', PUBLIC_URL: base, APP_USERNAME: 'fixture-admin', APP_PASSWORD: 'fixture-admin-pass', SESSION_SECRET: 'fixture-session', SCHEDULER_ENABLED: 'false', CONFIG_KEY: 'fixture-config-key', BACKUP_ENABLED: 'false' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  app = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, MONGODB_URI: '', NODE_ENV: 'production', DATA_ROOT: root, PORT: String(port), HOST: '127.0.0.1', PUBLIC_URL: base, APP_USERNAME: 'fixture-admin', APP_PASSWORD: 'fixture-admin-pass', SESSION_SECRET: 'fixture-session', SCHEDULER_ENABLED: 'false', CONFIG_KEY: 'fixture-config-key', BACKUP_ENABLED: 'false', POLICY_MAX_HOURLY: '150' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
   app.stdout.on('data', b => { logs += b; });
   app.stderr.on('data', b => { logs += b; });
@@ -223,6 +223,17 @@ test('VPS deployment: authenticated API and all LGSP adapters with isolated mock
     assert.ok(!bf.backfill[0].done && bf.backfill[0].pct < 100);
     assert.equal((await api('/api/auto', 'PUT', { ...auto, backfillFrom: 'xx' })).body.selected.auto.backfillFrom, '');
   });
+  await t.test('per-commune hourly limit: admin only, capped, auto-revert on LGSP 429', async () => {
+    const cfg = (await api('/api/config')).body;
+    cfg.settings.policy_xa_limits = { other: 120, fixture: 999, khongco: 80 };
+    const saved = (await api('/api/config', 'PUT', cfg)).body;
+    assert.deepEqual(saved.settings.policy_xa_limits, { other: 120, fixture: 150 }); // trần 150, bỏ xã không có
+    const hourly = (await api('/api/info')).body.policy.hourly;
+    assert.equal(hourly.find(x => x.xaId === 'other').limit, 120);
+    assert.equal(hourly.find(x => x.xaId === 'fixture').limit, 150);
+    cfg.settings.policy_xa_limits = { other: 120 };
+    await api('/api/config', 'PUT', cfg);
+  });
   await t.test('upstream 429 blocks retries without consuming more calls', async () => {
     throttle = true;
     const query = { xaId: 'other', itemKey: 'csdlpx.TonGiao' };
@@ -231,6 +242,12 @@ test('VPS deployment: authenticated API and all LGSP adapters with isolated mock
     assert.equal((await api('/api/query', 'POST', query)).body.skipped, true);
     assert.equal(upstreamCalls, before);
     throttle = false;
+    // LGSP báo vượt hạn mức khi 'other' đang chạy mức riêng 120 → tự về mức chung, có ghi lại.
+    let st;
+    for (let n = 0; n < 40; n++) { st = (await api('/api/config')).body.settings; if (!(st.policy_xa_limits || {}).other) break; await new Promise(r => setTimeout(r, 50)); }
+    assert.equal((st.policy_xa_limits || {}).other, undefined);
+    assert.equal(st.policy_xa_limit_log.at(-1).xaId, 'other');
+    assert.equal(st.policy_xa_limit_log.at(-1).from, 120);
   });
   await t.test('hourly quota and time windows prevent upstream calls', async () => {
     const cfg = (await api('/api/config')).body;
@@ -248,7 +265,7 @@ test('VPS deployment: authenticated API and all LGSP adapters with isolated mock
   });
   await t.test('state persists across restart in DATA_ROOT', async () => {
     app.kill(); await once(app, 'exit');
-    app = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, MONGODB_URI: '', DATA_ROOT: root, PORT: String(port), HOST: '127.0.0.1', PUBLIC_URL: base, APP_USERNAME: 'fixture-admin', APP_PASSWORD: 'fixture-admin-pass', SESSION_SECRET: 'fixture-session', SCHEDULER_ENABLED: 'false', CONFIG_KEY: 'fixture-config-key', BACKUP_ENABLED: 'false' }, stdio: 'ignore' });
+    app = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, MONGODB_URI: '', DATA_ROOT: root, PORT: String(port), HOST: '127.0.0.1', PUBLIC_URL: base, APP_USERNAME: 'fixture-admin', APP_PASSWORD: 'fixture-admin-pass', SESSION_SECRET: 'fixture-session', SCHEDULER_ENABLED: 'false', CONFIG_KEY: 'fixture-config-key', BACKUP_ENABLED: 'false', POLICY_MAX_HOURLY: '150' }, stdio: 'ignore' });
     for (let n = 0; n < 100; n++) { try { if ((await api('/healthz')).status === 200) break; } catch {} await new Promise(r => setTimeout(r, 50)); }
     assert.equal((await api('/api/stats')).body.length, ITEMS.size + 1);
     assert.equal((await api('/api/result?xa=fixture&item=csdlpx.TonGiao')).body.count, 1);

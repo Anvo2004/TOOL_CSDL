@@ -802,7 +802,7 @@ function renderAutoStatus() {
     $('#a-status').textContent = 'Chưa có xã nào.';
     return;
   }
-  const limit = S.policy.hourlyLimit;
+  const limit = (sel.hourUsed && sel.hourUsed.limit) || S.policy.hourlyLimit;
   $('#a-slots').innerHTML = sel.slots.map((x) => {
     const title = `${SLOT_LABEL[x.status]} · ${x.items} mục được phép lúc này, cần khoảng ${x.cost} lượt kết nối${x.cost > limit ? ` (nhiều hơn ${limit} lượt/giờ nên sẽ phải chờ lượt trống)` : ''}`;
     return `<span class="slot ${x.status}" title="${esc(title)}">${x.time} · ${x.items} mục${x.cost > limit ? ' ⏳' : ''}</span>`;
@@ -1007,6 +1007,13 @@ function renderConfig() {
   $('#cfg-settings').innerHTML = SETTING_FIELDS.map(field).join('');
   $('#cfg-bases').innerHTML = BASE_FIELDS.map(field).join('');
   $('#cfg-hourly').value = s.policy_hourly_limit;
+  const maxH = (S.policy && S.policy.maxHourly) || 50;
+  const lim = s.policy_xa_limits || {};
+  const log = (s.policy_xa_limit_log || []).slice(-3).reverse();
+  $('#cfg-xa-limits').innerHTML = `<p class="hint" style="margin:10px 0 6px"><b>Giới hạn riêng từng xã</b> (để trống = theo mức chung; tối đa ${maxH} lượt/giờ theo cấu hình máy chủ).
+    Nếu LGSP báo vượt hạn mức (429), web tự đưa xã đó về mức chung.</p>
+    <div class="form-grid compact">${S.config.xa.filter((x) => x.id).map((x) => `<label>${esc(x.name)}<input class="input" type="number" min="1" max="${maxH}" data-xa-limit="${esc(x.id)}" value="${esc(lim[x.id] || '')}" placeholder="mức chung"></label>`).join('')}</div>
+    ${log.length ? `<p class="hint warn-text">Đã tự hạ: ${log.map((l) => `${esc((S.config.xa.find((x) => x.id === l.xaId) || {}).name || l.xaId)} từ ${l.from} lượt/giờ lúc ${fmtTime(l.at)}`).join('; ')}</p>` : ''}`;
   if (S.policy && S.policy.maxHourly) $('#cfg-hourly').max = S.policy.maxHourly;
   $('#cfg-windows').innerHTML = windowsHtml();
   $('#cfg-xa-title').textContent = admin ? 'Danh sách xã / phường' : 'Cấu hình kết nối của xã';
@@ -1047,7 +1054,8 @@ function xaCardHtml(x, idx, admin) {
 function readConfigForm() {
   const settings = {};
   $$('[data-setting]').forEach((el) => { settings[el.dataset.setting] = el.type === 'number' ? Number(el.value) : el.value.trim(); });
-  settings.policy_windows = Object.fromEntries($$('[data-window]').map((el) => [el.dataset.window, el.value]));
+  settings.policy_windows = Object.fromEntries($('[data-window]').map((el) => [el.dataset.window, el.value]));
+  settings.policy_xa_limits = Object.fromEntries($('[data-xa-limit]').filter((el) => el.value.trim()).map((el) => [el.dataset.xaLimit, Number(el.value)]));
   const xa = $$('.xa-card').map((card) => {
     const o = { id: card.dataset.id || '' };
     $$('[data-f]', card).forEach((el) => { o[el.dataset.f] = el.value.trim(); });

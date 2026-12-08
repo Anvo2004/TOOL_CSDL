@@ -222,6 +222,15 @@ test('VPS deployment: authenticated API and all LGSP adapters with isolated mock
     assert.deepEqual(bf.backfill.map(b => b.itemKey), ['qlvbdh.vbden']);
     assert.ok(!bf.backfill[0].done && bf.backfill[0].pct < 100);
     assert.equal((await api('/api/auto', 'PUT', { ...auto, backfillFrom: 'xx' })).body.selected.auto.backfillFrom, '');
+    // Gửi thiếu trường (như nút cũ "Chạy liên tục mỗi giờ"): giữ nguyên ngày lấy dữ liệu cũ và chu kỳ làm mới đang lưu.
+    await api('/api/auto', 'PUT', { ...auto, backfillFrom: '2026-02-01', refreshHours: 9 });
+    const kept = (await api('/api/auto', 'PUT', { xaId: 'other', enabled: false, mode: 'hourly', items: ['qlvbdh.vbden', 'qlvbdh.donvi'] })).body.selected.auto;
+    assert.equal(kept.backfillFrom, '2026-02-01');
+    assert.equal(kept.refreshHours, 9);
+    assert.deepEqual(kept.items, ['qlvbdh.vbden', 'qlvbdh.donvi']);
+    // Lưu lịch: bật mỗi giờ thì áp dụng ngay (máy chủ thử tắt lịch nên chỉ báo đã lưu / đã chạy ngay), tắt thì chỉ lưu.
+    assert.equal((await api('/api/auto', 'PUT', { xaId: 'other', enabled: false, mode: 'hourly', items: ['csdlpx.TonGiao'] })).body.applied, 'saved');
+    assert.equal((await api('/api/auto', 'PUT', { xaId: 'other', enabled: false, mode: 'times', times: '08:00', items: ['csdlpx.TonGiao'] })).body.applied, 'saved');
   });
   await t.test('per-commune hourly limit: admin only, capped, auto-revert on LGSP 429', async () => {
     const cfg = (await api('/api/config')).body;

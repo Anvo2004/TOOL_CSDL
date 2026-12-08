@@ -863,10 +863,14 @@ async function saveAuto() {
   const form = readAutoForm();
   if (!form.items.length) return toast('Chọn ít nhất một mục để đồng bộ');
   if (form.enabled && form.mode === 'times' && !form.times.trim()) return toast('Nhập ít nhất một mốc giờ');
-  await api('/api/auto', { method: 'PUT', body: JSON.stringify(form) });
+  const r = await api('/api/auto', { method: 'PUT', body: JSON.stringify(form) });
   S.autoFormDirty = false;
   await loadAutoTab();
-  toast('Đã lưu lịch đồng bộ tự động');
+  const n = form.items.length;
+  const msg = r && r.applied === 'reloaded' ? `Đã lưu ${n} mục. Vòng đang chạy đã nhận lịch mới, mục vừa tích sẽ được lấy ngay trong vài phút.`
+    : r && r.applied === 'started' ? `Đã lưu ${n} mục. Đã bắt đầu chạy ngay (không chờ sang giờ sau).`
+    : form.enabled ? `Đã lưu ${n} mục, chạy theo các mốc giờ đã đặt.` : 'Đã lưu. Tự động đồng bộ đang tắt.';
+  toast(msg, 6000);
 }
 
 // Một nút bật chạy liên tục mỗi giờ: lấy các mục đã truy vấn thành công gần nhất của xã (bỏ mục đang lỗi như
@@ -876,19 +880,21 @@ async function presetAuto() {
   const xa = S.config.xa.find((x) => x.id === S.autoXa);
   if (!xa) return;
   const ok = [...S.items.keys()].filter((k) => (S.tasks.get(taskKey(xa.id, k)) || {}).status === 'ok');
-  const items = ok.length ? ok : ['qlvbdh.vbden', 'qlvbdh.vbdi'];
+  const ticked = $$('#a-items input:checked').map((el) => el.value);
+  const items = ticked.length ? ticked : ok.length ? ok : ['qlvbdh.vbden', 'qlvbdh.vbdi'];
+  const tickOnForm = () => $$('#a-items input').forEach((el) => { el.checked = items.includes(el.value); });
   const byWin = (w) => items.filter((k) => winOf(k) === w || winOf(k) === 'any').map((k) => S.items.get(k).name);
   const short = (n) => (n.length > 6 ? `${n.slice(0, 6).join(', ')} và ${n.length - 6} mục khác` : n.join(', ') || '(không có mục nào)');
   const limit = S.policy.hourlyLimit;
-  if (!confirm(`Bật chạy liên tục mỗi giờ cho ${xa.name}${ok.length ? '' : ' (chưa có mục nào chạy thành công, dùng mặc định)'}:\n\n`
+  if (!confirm(`Bật chạy liên tục mỗi giờ cho ${xa.name} với ${items.length} mục ${ticked.length ? 'đang tích' : ok.length ? '(chưa tích mục nào: dùng các mục đã chạy thành công)' : '(chưa có mục nào chạy thành công, dùng mặc định)'}:\n\n`
     + `• 07:00–18:00: ${short(byWin('day'))}\n• 18:00–07:00: ${short(byWin('night'))}\n\n`
     + `Mỗi giờ chạy lặp các mục trên, rải đều trong giờ đến khi dùng hết ${limit} lượt kết nối, suốt 24 giờ. `
     + `Mục nào hết hạn mức ngày của LGSP thì tạm dừng đến 7:00 sáng hôm sau.\n\nĐồng ý?`)) return;
-  const cur = S.auto.selected ? S.auto.selected.auto : {};
-  await api('/api/auto', { method: 'PUT', body: JSON.stringify({ xaId: xa.id, enabled: true, mode: 'hourly', times: cur.times || [], days: 7, items }) });
-  S.autoFormDirty = false;
-  await loadAutoTab();
-  toast(`Đã bật chạy liên tục mỗi giờ cho ${xa.name}`);
+  $('#a-enabled').checked = true;
+  $('#a-mode').value = 'hourly';
+  syncModeUi();
+  tickOnForm();
+  await saveAuto();
 }
 
 const callsSub = (t) => `${fmtNum(t.ok)} thành công · ${fmtNum(t.err)} lỗi${t.throttled ? ` (${fmtNum(t.throttled)} bị chặn)` : ''}`;
@@ -1054,8 +1060,8 @@ function xaCardHtml(x, idx, admin) {
 function readConfigForm() {
   const settings = {};
   $$('[data-setting]').forEach((el) => { settings[el.dataset.setting] = el.type === 'number' ? Number(el.value) : el.value.trim(); });
-  settings.policy_windows = Object.fromEntries($('[data-window]').map((el) => [el.dataset.window, el.value]));
-  settings.policy_xa_limits = Object.fromEntries($('[data-xa-limit]').filter((el) => el.value.trim()).map((el) => [el.dataset.xaLimit, Number(el.value)]));
+  settings.policy_windows = Object.fromEntries($$('[data-window]').map((el) => [el.dataset.window, el.value]));
+  settings.policy_xa_limits = Object.fromEntries($$('[data-xa-limit]').filter((el) => el.value.trim()).map((el) => [el.dataset.xaLimit, Number(el.value)]));
   const xa = $$('.xa-card').map((card) => {
     const o = { id: card.dataset.id || '' };
     $$('[data-f]', card).forEach((el) => { o[el.dataset.f] = el.value.trim(); });

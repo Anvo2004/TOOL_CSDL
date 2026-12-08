@@ -130,7 +130,8 @@ function autoOf(settings, xa) {
 }
 
 // ---------- Một lượt đồng bộ của một xã ----------
-const state = { running: new Map(), doneSlots: new Set(), lastRun: new Map(), cancel: new Set() };
+// reload: xã vừa lưu lịch mới, vòng mỗi giờ đang chạy phải nạp lại cấu hình ngay.
+const state = { running: new Map(), doneSlots: new Set(), lastRun: new Map(), cancel: new Set(), reload: new Set(), schedulerOn: false };
 
 function shiftDay(day, delta) {
   const d = new Date(`${day}T00:00:00Z`);
@@ -198,7 +199,7 @@ const nextHourAt = (t = Date.now()) => Math.floor((t + VN_OFFSET) / HOUR_MS + 1)
 
 // Ngủ đến lúc `until` nhưng dừng sớm nếu lịch của xã bị tắt / đổi chế độ.
 async function nap(xaId, until) {
-  while (Date.now() < until && !state.cancel.has(xaId)) await sleep(Math.min(30000, until - Date.now()));
+  while (Date.now() < until && !state.cancel.has(xaId) && !state.reload.has(xaId)) await sleep(Math.min(5000, until - Date.now()));
 }
 
 // Chế độ mỗi giờ, theo thứ tự ưu tiên:
@@ -219,14 +220,19 @@ async function runHour(s, xa, a, items, run) {
     }
     return agg.get(item.key);
   };
-  let pool = items.filter((item) => {
-    const reason = taskReason(s, xa, item, estimateCost(item, a.days), { waitHourly: true });
-    if (reason) Object.assign(rec(item), { error: reason });
-    return !reason;
-  });
-  pool.forEach(rec);
-  let bfPool = pool.filter((item) => bfNext(xa.id, item, a));
-  run.total = pool.length;
+  let pool = [];
+  let bfPool = [];
+  const build = () => {
+    pool = items.filter((item) => {
+      const reason = taskReason(s, xa, item, estimateCost(item, a.days), { waitHourly: true });
+      if (reason) Object.assign(rec(item), { error: reason });
+      return !reason;
+    });
+    pool.forEach(rec);
+    bfPool = pool.filter((item) => bfNext(xa.id, item, a));
+    run.total = pool.length;
+  };
+  build();
   const last = db.lastSyncs(xa.id);
   // QLVBDH bị LGSP giới hạn khoảng 35–40 lượt/ngày mỗi khóa: danh sách đơn vị lấy lại mỗi ngày, văn bản theo chu kỳ
   // làm mới của xã; phần còn lại của hạn mức ngày dành cho lấy dữ liệu cũ.
@@ -235,10 +241,27 @@ async function runHour(s, xa, a, items, run) {
   const due = (item) => Date.now() - (last.get(item.key) || 0) >= every(item);
   // Chạy vòng bằng lượt dư: không gọi lại QLVBDH (tốn hạn mức ngày, dữ liệu không đổi).
   // Danh sách rất lớn (> 3.000 bản ghi) chỉ lấy khi đến hạn, không lấy lặp: mỗi lần xử lý tốn nhiều tài nguyên máy chủ.
-  const counts = db.itemCounts(xa.id);
+  let counts = db.itemCounts(xa.id);
   const spare = () => pool.filter((x) => x.kind !== 'qlvbdh' && (counts.get(x.key) || 0) <= 3000);
   let i = 0;
-  while (pool.length && Date.now() < stopAt && !state.cancel.has(xa.id)) {
+  for (;;) {
+    // Vừa bấm Lưu lịch: nạp ngay cấu hình mới (mục thêm / bỏ, ngày lấy dữ liệu cũ, chu kỳ làm mới, khóa kết nối).
+    if (state.reload.has(xa.id)) {
+      state.reload.delete(xa.id);
+      const cfg = await store.loadConfig();
+      const fresh = cfg.xa.find((x) => x.id === xa.id);
+      if (fresh) {
+        s = cfg.settings;
+        xa = fresh;
+        a = autoOf(s, fresh);
+        items = a.items.map((k) => ITEMS.get(k)).filter(Boolean);
+        counts = db.itemCounts(xa.id);
+        build();
+        run.reloaded = (run.reloaded || 0) + 1;
+        console.log(`[Đồng bộ ${xa.name}] đã nạp lịch mới: ${items.length} mục`);
+      }
+    }
+    if (!(pool.length && Date.now() < stopAt && !state.cancel.has(xa.id))) break;
     // Chọn việc tiếp theo.
     let task = null;
     for (let k = 0; k < pool.length && !task; k++) {
@@ -306,7 +329,8 @@ async function runHour(s, xa, a, items, run) {
     // dần trong cửa sổ 60 phút nên lúc chạy thật vẫn kiểm tra freeAt ở trên.
     const left = policy.hourly(s, xa.id).limit - run.calls;
     const rest = stopAt - Date.now();
-    const gap = Math.max(MIN_GAP_MS, Math.min(rest, (rest * Math.max(1, e.calls)) / Math.max(1, left)));
+    // Còn mục đến hạn (vừa tích thêm, tới lúc làm mới): lấy liền, cách 5 giây; chỉ lượt dùng lượt dư mới rải đều trong giờ.
+    const gap = pool.some(due) ? MIN_GAP_MS : Math.max(MIN_GAP_MS, Math.min(rest, (rest * Math.max(1, e.calls)) / Math.max(1, left)));
     await nap(xa.id, Date.now() + gap);
   }
   for (const t of agg.values()) {
@@ -335,6 +359,7 @@ async function tick() {
 }
 
 async function startScheduler() {
+  state.schedulerOn = true;
   for (const r of await store.readSyncRuns(1000)) {
     if (!r.xaId) continue;
     if (r.slot) state.doneSlots.add(`${r.xaId}|${r.slot}`);
@@ -372,6 +397,8 @@ function status(settings, xa) {
 }
 
 async function saveAuto(xaId, input) {
+  const prev = ((await store.loadConfig()).xa.find((x) => x.id === xaId) || {}).auto || {};
+  for (const k of ['backfillFrom', 'refreshHours', 'days', 'times']) if (input[k] === undefined && prev[k] !== undefined) input = { ...input, [k]: prev[k] };
   const mode = input.mode === 'hourly' ? 'hourly' : 'times';
   const run = state.running.get(xaId);
   // Tắt lịch hoặc đổi chế độ thì dừng vòng chạy mỗi giờ đang dở.
@@ -385,6 +412,17 @@ async function saveAuto(xaId, input) {
     backfillFrom: /^\d{4}-\d{2}-\d{2}$/.test(input.backfillFrom || '') ? input.backfillFrom : '',
     refreshHours: clampInt(input.refreshHours, 1, 48, 6),
   });
+  // Áp dụng ngay, không chờ sang giờ sau: vòng đang chạy nạp lại; giờ này đã chạy xong thì mở lại vòng mới.
+  // Máy chủ tắt lịch tự động (chạy thử trên máy, kiểm thử): chỉ lưu, không tự gọi LGSP.
+  if (!input.enabled || mode !== 'hourly' || !state.schedulerOn) return 'saved';
+  if (state.running.has(xaId)) {
+    state.reload.add(xaId);
+    return 'reloaded';
+  }
+  const now = vnNow();
+  state.doneSlots.delete(`${xaId}|${now.day} ${hhmm(now.min - (now.min % 60))}`);
+  setTimeout(() => tick().catch((e) => console.error('Lỗi lịch đồng bộ:', e.message)), 200);
+  return 'started';
 }
 
 // ---------- Lấy dữ liệu cũ (backfill) ----------

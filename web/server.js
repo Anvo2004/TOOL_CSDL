@@ -197,6 +197,7 @@ async function handleAuto(url, res, session) {
   const xaId = allowXa(session, url.searchParams.get('xa') || (xas[0] || {}).id);
   const xa = xaId && findXa(cfg, xaId);
   send(res, 200, {
+    applied: res.applied || null, // lưu lịch: 'reloaded' (vòng đang chạy nạp lại), 'started' (chạy ngay), 'saved'
     schedulerEnabled: process.env.SCHEDULER_ENABLED !== 'false',
     selected: xa ? sync.status(cfg.settings, xa) : null,
     overview: isAdmin(session) ? cfg.xa.map((x) => {
@@ -402,7 +403,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/auto') return await handleAuto(url, res, session);
     if (req.method === 'PUT' && p === '/api/auto') {
       const body = await readJson(req);
-      await sync.saveAuto(allowXa(session, body.xaId), body);
+      res.applied = await sync.saveAuto(allowXa(session, body.xaId), body);
       url.searchParams.set('xa', body.xaId);
       return await handleAuto(url, res, session);
     }

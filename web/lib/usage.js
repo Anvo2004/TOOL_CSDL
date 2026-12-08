@@ -60,7 +60,7 @@ function blockedUntil(xaId, sys) {
 // Lý do không gửi yêu cầu vì LGSP đang khóa hạn mức ngày của (xã, hệ thống); null nếu không bị khóa.
 function blockedReason(xa, sys) {
   const b = blockedUntil(xa.id, sys);
-  return b ? `LGSP đang khóa ${sysName(sys)} của xã do hết hạn mức ngày, gọi lại được sau ${fmtVN(b)}` : null;
+  return b ? `LGSP đang chặn ${sysName(sys)} của xã do vượt hạn mức, thử lại lúc ${fmtVN(b)}` : null;
 }
 
 // Gọi ngay trước mỗi lượt gọi API: chặn khi LGSP đang khóa, khi mục đang ngoài khung giờ được phép,
@@ -133,12 +133,18 @@ function onThrottled(xa, sys, r, c) {
   const _id = `${xa.id}|${scope}`;
   const q = { _id, xaId: xa.id, sys: scope, observed: [], ...(quotas.get(_id) || {}) };
   const wasBlocked = Date.parse(q.blockedUntil || '') > Date.now();
-  q.blockedUntil = new Date(parseNextAccess(j.nextAccessTime) || nextUtcMidnight()).toISOString();
+  // LGSP không ghi giờ mở lại: QLVBDH thử lại đầu giờ kế tiếp (có thể chỉ là giới hạn theo giờ; nếu đúng là hết hạn mức
+  // ngày thì mỗi giờ chỉ mất 1 lượt bị từ chối), các hệ thống khác chờ đến khi LGSP đặt lại hạn mức ngày (07:00).
+  const fallback = sys === 'qlvbdh' && scope !== '*' ? (Math.floor(Date.now() / 3600000) + 1) * 3600000 : nextUtcMidnight();
+  q.blockedUntil = new Date(parseNextAccess(j.nextAccessTime) || fallback).toISOString();
   q.code = code;
   if (!wasBlocked) {
     const n = scope === '*' ? Object.keys(SYSTEMS).reduce((s, k) => s + used(counts(xa.id, k)), 0) : used(c);
     if (n > 0) {
-      q.observed = [...q.observed, { day: c.day, used: n, at: new Date().toISOString() }].slice(-10);
+      // Mỗi ngày giữ một lần quan sát (lấy số lớn nhất), để việc thử lại mỗi giờ không làm đầy danh sách.
+      const same = q.observed.find((o) => o.day === c.day);
+      if (same) { if (n > same.used) Object.assign(same, { used: n, at: new Date().toISOString() }); }
+      else q.observed = [...q.observed, { day: c.day, used: n, at: new Date().toISOString() }].slice(-10);
       if (q.source !== 'header') {
         q.quota = Math.max(...q.observed.map((o) => o.used));
         q.source = '429';

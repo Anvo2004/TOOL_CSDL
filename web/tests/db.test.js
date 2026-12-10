@@ -69,3 +69,16 @@ test('SQLite store tracks new, updated and removed records', { skip: !db.availab
   assert.ok(db.backupTo(out));
   assert.ok(fs.statSync(out).size > 0);
 });
+
+test('hourly loop retries only transient upstream errors (not QLVBDH, not auth/quota)', () => {
+  const { isTransient } = require('../lib/sync');
+  const vpub = ITEMS.get('vpub.viecdonvi');
+  const qlvbdh = ITEMS.get('qlvbdh.vbden');
+  assert.ok(isTransient(vpub, 'Không kết nối được apiv2.danang.gov.vn: ECONNREFUSED'));
+  assert.ok(isTransient(vpub, 'VPUB: HTTP 500 – {"code":"303001","type":"Status report","message":"Runtime Error"}'));
+  assert.ok(isTransient(vpub, 'VPUB: HTTP 503 – {"code":"101503","message":"Error connecting to the back end"}'));
+  assert.ok(!isTransient(vpub, 'Góp ý: HTTP 403 – Forbidden'));
+  assert.ok(!isTransient(vpub, 'Cổng TTĐT: HTTP 401 – Missing or invalid Authorization header'));
+  assert.ok(!isTransient(vpub, 'VPUB: HTTP 429 – Đã vượt hạn mức (quota) gọi API của tài khoản'));
+  assert.ok(!isTransient(qlvbdh, 'Không kết nối được apiv2.danang.gov.vn: ECONNREFUSED'));
+});

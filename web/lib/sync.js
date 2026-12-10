@@ -208,6 +208,11 @@ async function nap(xaId, until) {
 //  3. còn lượt thì chạy lặp vòng tròn các mục như trước, cho đến khi hết lượt của giờ.
 // Mục bị lỗi (chưa đăng ký API, sai tài khoản...) hoặc bị LGSP chặn hạn mức ngày thì bỏ khỏi vòng của giờ đó.
 const DATED_REFRESH_MS = 50 * 60000;
+// Lỗi tạm thời phía Trục (mất kết nối, quá thời gian chờ, HTTP 5xx, endpoint tạm ngưng 303001, lỗi back end 101503):
+// không bỏ mục cả giờ mà nghỉ 5 phút rồi thử lại. Không áp dụng cho QLVBDH (mỗi lần thử tốn hạn mức ngày).
+const RETRY_AFTER_MS = 5 * 60000;
+const TRANSIENT_RE = /Không kết nối được|quá thời gian chờ|HTTP 5\d\d|\b30300[1-9]\b|\b10150[0-9]\b/;
+const isTransient = (item, msg) => item.kind !== 'qlvbdh' && TRANSIENT_RE.test(String(msg || ''));
 async function runHour(s, xa, a, items, run) {
   const hourEnd = nextHourAt();
   const stopAt = hourEnd - 60000;
@@ -238,11 +243,14 @@ async function runHour(s, xa, a, items, run) {
   // làm mới của xã; phần còn lại của hạn mức ngày dành cho lấy dữ liệu cũ.
   const every = (item) => (item.kind === 'qlvbdh' ? (item.dated ? a.refreshHours * HOUR_MS : 24 * HOUR_MS)
     : item.dated ? DATED_REFRESH_MS : a.refreshHours * HOUR_MS);
-  const due = (item) => Date.now() - (last.get(item.key) || 0) >= every(item);
+  const cool = new Map(); // mục đang nghỉ sau lỗi tạm thời -> lúc được thử lại
+  const ready = (item) => (cool.get(item.key) || 0) <= Date.now();
+  const due = (item) => ready(item) && Date.now() - (last.get(item.key) || 0) >= every(item);
   // Chạy vòng bằng lượt dư: không gọi lại QLVBDH (tốn hạn mức ngày, dữ liệu không đổi).
   // Danh sách rất lớn (> 3.000 bản ghi) chỉ lấy khi đến hạn, không lấy lặp: mỗi lần xử lý tốn nhiều tài nguyên máy chủ.
   let counts = db.itemCounts(xa.id);
-  const spare = () => pool.filter((x) => x.kind !== 'qlvbdh' && (counts.get(x.key) || 0) <= 3000);
+  const spareAll = () => pool.filter((x) => x.kind !== 'qlvbdh' && (counts.get(x.key) || 0) <= 3000);
+  const spare = () => spareAll().filter(ready);
   let i = 0;
   for (;;) {
     // Vừa bấm Lưu lịch: nạp ngay cấu hình mới (mục thêm / bỏ, ngày lấy dữ liệu cũ, chu kỳ làm mới, khóa kết nối).
@@ -277,7 +285,13 @@ async function runHour(s, xa, a, items, run) {
     }
     if (!task) {
       const sp = spare();
-      if (!sp.length) break;
+      if (!sp.length) {
+        // Chỉ còn mục đang nghỉ sau lỗi tạm thời: chờ đến lúc thử lại (nếu còn trong giờ).
+        const wake = Math.min(...pool.filter((x) => !ready(x)).map((x) => cool.get(x.key)));
+        if (!Number.isFinite(wake) || wake > stopAt) break;
+        await nap(xa.id, wake + 500);
+        continue;
+      }
       task = { item: sp[i % sp.length] };
       i = (i + 1) % Math.max(1, pool.length);
     }
@@ -320,6 +334,9 @@ async function runHour(s, xa, a, items, run) {
       }
     } else if (task.backfill) {
       bfPool = bfPool.filter((x) => x !== item);
+    } else if (isTransient(item, e.error)) {
+      cool.set(item.key, Date.now() + RETRY_AFTER_MS);
+      t.retries = (t.retries || 0) + 1;
     } else {
       pool = pool.filter((x) => x !== item);
       bfPool = bfPool.filter((x) => x !== item);
@@ -452,4 +469,4 @@ function bfProgress(xaId, a) {
   });
 }
 
-module.exports = { executeTask, estimateCost, taskReason, runSync, startScheduler, status, saveAuto };
+module.exports = { executeTask, estimateCost, taskReason, runSync, startScheduler, status, saveAuto, isTransient };
